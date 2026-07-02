@@ -1,5 +1,7 @@
 # gtmux
 
+**v1.1.0** — `./gtmux.sh version`
+
 A keyboard-light **tmux multi-host manager**. One window per host with a
 persistent left sidebar, one-key menu, broadcast, per-host logging, and a
 read-only monitor wall — all in pure tmux, **no plugins, no extra binaries**.
@@ -150,7 +152,11 @@ GTMUX_LANG=en` in your shell rc.
 
 ## How it works
 
-- Each host = a tmux **window**, split `[ sidebar | host shell ]`.
+- Each host = a tmux **window**, split `[ sidebar | host shell ]`. The host
+  label lives in a pane option programs can't touch, so a remote shell
+  rewriting the terminal title can't corrupt broadcasts or log filenames.
+- `gtmux kill` (or menu `x`) restores the key bindings it installed and removes
+  its temp host-list dir — other sessions on the same tmux server are untouched.
 - The sidebar is a tiny `gtmux _sidebar` process per window; it highlights its
   own position (so duplicate IPs stay distinguishable), scrolls to keep the
   current host visible with many hosts, and lists live monitors. The status bar

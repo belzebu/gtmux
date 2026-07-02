@@ -27,7 +27,8 @@
 #   gtmux open -n 5 -p dut-   # N panes labelled dut-1 .. dut-5
 #   gtmux open -l /tmp/logs   # log dir AND start logging (default dir: ./)
 #   gtmux attach              # re-enter
-#   gtmux kill                # destroy the session
+#   gtmux kill                # destroy the session (restores key bindings, cleans up)
+#   gtmux version             # print version
 #   gtmux help                # this help
 #
 # Env: GTMUX_SESSION=gtmux  GTMUX_KEY=Space  IPS_FILE=./ip.txt  LOGROOT=.
@@ -35,6 +36,7 @@
 #      GTMUX_LOG_FORMAT=plain|raw|both   (saved log: stripped / original / both)
 set -u
 
+GTMUX_VERSION="1.1.0"
 SESSION="${GTMUX_SESSION:-gtmux}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")" # absolute + rename-proof
@@ -65,7 +67,7 @@ load_lang() {
     [h_jump]="Pfx 1-9 跳台" [h_jumpn]="Pfx ' 編號跳" [h_updown]="Pfx ↑↓ 換台"
     [h_collapse]="Pfx e/E 收左欄" [h_mon]="Pfx m 監視/M 關"
     [h_bcast]="Pfx b 廣播/B 不送" [h_enter]="Pfx Enter 全送出" [h_menu]="Pfx Spc 選單"
-    [mon_live]="●live" [mon_stop]="⏸停%ds" [mon_nolog]="(無log)"
+    [mon_live]="●live" [mon_stop]="⏸停%ds" [mon_gone]="(該台視窗已關)"
     [m_bcast_send]="廣播+送出  ({} {n} {nn} {oct})" [m_bcast_nosend]="廣播不送出(待確認)"
     [m_enterall]="對全部送出 Enter(執行)" [m_ssh]="全部 ssh 連線"
     [m_collapse_one]="收合/展開左欄(此台)" [m_collapse_all]="收合/展開左欄(全部)"
@@ -78,7 +80,7 @@ load_lang() {
     [mode_on]="-- GTMUX 模式 --  1-9跳台 b廣播 r送Enter m監視 e收欄 l/s記錄 c連線 / Esc離開"
     [m_mode]="進入 GTMUX 模式(免 prefix 連打)"
     [mode_hint]="GTMUX 模式中(只收命令鍵)— 要打字請按 Esc 離開"
-    [sb_log]="●LOG" [sb_mode]="●MODE"
+    [sb_mode]="●MODE"
     [m_detach]="離開(保留 session,可 attach 回來)" [m_kill]="關閉並刪除 session"
     [p_bcast_send]="廣播+送出:" [p_bcast_nosend]="廣播不送出:"
     [p_monitor]="監視:" [p_logpath]="log 路徑:" [p_bcastkey]="按鍵(如 C-c):"
@@ -114,7 +116,7 @@ else
     [h_jump]="Pfx 1-9 jump" [h_jumpn]="Pfx ' by num" [h_updown]="Pfx ↑↓ switch"
     [h_collapse]="Pfx e/E collapse" [h_mon]="Pfx m mon/M close"
     [h_bcast]="Pfx b cast/B hold" [h_enter]="Pfx Enter run all" [h_menu]="Pfx Spc menu"
-    [mon_live]="●live" [mon_stop]="⏸%ds idle" [mon_nolog]="(no log)"
+    [mon_live]="●live" [mon_stop]="⏸%ds idle" [mon_gone]="(host window closed)"
     [m_bcast_send]="broadcast+send  ({} {n} {nn} {oct})" [m_bcast_nosend]="broadcast, no send (review)"
     [m_enterall]="send Enter to all (run)" [m_ssh]="ssh all hosts"
     [m_collapse_one]="collapse sidebar (this)" [m_collapse_all]="collapse sidebar (all)"
@@ -127,7 +129,7 @@ else
     [mode_on]="-- GTMUX MODE --  1-9 jump  b cast  r send-Enter  m monitor  e collapse  l/s log  c ssh / Esc exit"
     [m_mode]="enter GTMUX mode (no prefix per key)"
     [mode_hint]="GTMUX mode (command keys only) — press Esc to type"
-    [sb_log]="●LOG" [sb_mode]="●MODE"
+    [sb_mode]="●MODE"
     [m_detach]="detach (keep session, attach later)" [m_kill]="kill session"
     [p_bcast_send]="broadcast+send:" [p_bcast_nosend]="broadcast, no send:"
     [p_monitor]="monitor:" [p_logpath]="log path:" [p_bcastkey]="key (e.g. C-c):"
@@ -248,6 +250,11 @@ expand_selection() {
       a="${part%-*}"
       b="${part#*-}"
       [[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ ]] || continue
+      ((a > b)) && {
+        x=$a
+        a=$b
+        b=$x
+      } # 4-1 works like 1-4
       for ((x = a; x <= b; x++)); do ((x >= 1 && x <= max)) && echo "$x"; done
     elif [[ "$part" =~ ^[0-9]+$ ]] && ((part >= 1 && part <= max)); then
       echo "$part"
@@ -256,9 +263,14 @@ expand_selection() {
 }
 
 # All host panes (excludes the sidebar): "pane_id|label|window_index" per line.
+# The label comes from @gtmux_label (set at build, can't be touched by programs)
+# — NOT pane_title, which any remote shell can overwrite via an OSC title escape
+# (e.g. ssh to Ubuntu → title becomes "user@host: ~", which would corrupt {}/
+# {oct} broadcast substitution and log filenames). Title kept only as fallback
+# for sessions opened by older builds.
 dev_panes() {
-  tmux list-panes -s -t "$SESSION" -F '#{pane_id}|#{@gtmux}|#{pane_title}|#{window_index}' 2>/dev/null |
-    awk -F'|' '$2=="dev"{print $1"|"$3"|"$4}'
+  tmux list-panes -s -t "$SESSION" -F '#{pane_id}|#{@gtmux}|#{@gtmux_label}|#{pane_title}|#{window_index}' 2>/dev/null |
+    awk -F'|' '$2=="dev"{print $1 "|" ($3!=""?$3:$4) "|" $5}'
 }
 
 # foreach_dev FN — run FN(pane_id, label, window_index) for every host pane.
@@ -291,6 +303,7 @@ build_window() {
     "exec '$SELF' _sidebar '$idx' '$base' '$IPS_FILE' '$SESSION'")"
   tmux set -p -t "$side" @gtmux side
   tmux set -p -t "$dev" @gtmux dev
+  tmux set -p -t "$dev" @gtmux_label "$ip" # authoritative label (title is display-only)
   # These are WINDOW options → set them per window, or windows after the first
   # inherit the user's global. Hide the pane-border title line, and blank the
   # status-bar window list (the "1:1 2:2 …" is redundant with the sidebar and
@@ -327,8 +340,11 @@ action_open() {
       shift 2
       ;;
     *)
-      logbase="$1"
-      shift
+      # unknown arg: error out rather than silently treating it as a log path
+      # (a typo used to switch logging on into a weird directory)
+      echo "unknown arg: $1" >&2
+      echo "usage: $0 open [-f HOSTFILE] [-n N] [-p PREFIX] [-l LOGPATH]" >&2
+      return 2
       ;;
     esac
   done
@@ -760,6 +776,7 @@ action_clean() {
   }
   for f in "$d"/*.log; do
     [[ -e "$f" ]] || continue
+    [[ "$f" == *.raw.log ]] && continue # raw copies are meant to keep escapes
     out="${f%.log}.clean.txt"
     if command -v ansi2txt >/dev/null 2>&1; then
       ansi2txt <"$f" | col -b >"$out"
@@ -784,7 +801,8 @@ _dev_pane_of() {
 # Cheap when idle: a tile whose monitor window ISN'T on screen does no capture
 # at all — so 3 monitors of 10 only spend cycles on the one you're viewing.
 action_moncap() {
-  local dev="$1" title="$2" self="${TMUX_PANE:-}" last="" cur idle=0 i=0
+  local num="$1" title="$2" sess="${3:-}" self="${TMUX_PANE:-}" last="" cur idle=0 i=0 dev
+  [[ -n "$sess" ]] && SESSION="$sess"
   trap 'exit 0' INT TERM
   while :; do
     # not the visible monitor → skip all work, just idle
@@ -793,7 +811,18 @@ action_moncap() {
       continue
     fi
     ((i++ % 15 == 0)) && { sync_lang || true; } # language rarely changes
-    cur="$(tmux capture-pane -p -t "$dev" 2>/dev/null)"
+    # re-resolve the host pane each round — if the host window was killed and
+    # re-created, the tile picks the new pane up instead of freezing on a dead id
+    dev="$(_dev_pane_of "$num")"
+    if [[ -z "$dev" ]] || ! cur="$(tmux capture-pane -p -t "$dev" 2>/dev/null)"; then
+      if [[ "$last" != "__GONE__" ]]; then
+        printf '\033[H\033[2J %s\n' "${T[mon_gone]}"
+        tmux select-pane -t "$self" -T "$title  ${T[mon_gone]}" 2>/dev/null
+        last="__GONE__"
+      fi
+      sleep 2
+      continue
+    fi
     if [[ "$cur" != "$last" ]]; then
       last="$cur"
       idle=0
@@ -811,7 +840,7 @@ action_moncap() {
 # host pane live via capture-pane (no log files, no disk I/O — works whether or
 # not logging is on). Non-destructive: the real host windows are untouched.
 action_monitor() {
-  local sel="$*" devf label num dev win title first p
+  local sel="$*" devf label num win title first p
   devf="$(tmux show-option -t "$SESSION" -qv @gtmux_devices 2>/dev/null)"
   [[ -f "$devf" ]] || {
     tmux display-message "$(t mon_need_open)"
@@ -828,19 +857,17 @@ action_monitor() {
   local mname="mon-${sel// /}"                      # name carries the selection
   tmux kill-window -t "$SESSION:$mname" 2>/dev/null # same selection replaces, others coexist
   first="${pos[0]}"
-  dev="$(_dev_pane_of "$first")"
   label="${DEVS[first - 1]}"
   printf -v title '%02d  %s' "$first" "$label"
   win="$(tmux new-window -t "$SESSION" -n "$mname" -P -F '#{window_id}' \
-    "exec '$SELF' _moncap '$dev' '$title'")"
+    "exec '$SELF' _moncap '$first' '$title' '$SESSION'")"
   tmux set-option -w -t "$win" pane-border-status top
   tmux set-option -w -t "$win" pane-border-format ' #{pane_title} '
   for num in "${pos[@]:1}"; do
-    dev="$(_dev_pane_of "$num")"
     label="${DEVS[num - 1]}"
     printf -v title '%02d  %s' "$num" "$label"
     p="$(tmux split-window -t "$win" -P -F '#{pane_id}' \
-      "exec '$SELF' _moncap '$dev' '$title'")"
+      "exec '$SELF' _moncap '$num' '$title' '$SESSION'")"
     tmux select-layout -t "$win" tiled >/dev/null
   done
   tmux select-layout -t "$win" tiled >/dev/null
@@ -942,7 +969,7 @@ action_sidebar_poke() {
 # the session (attach / switch-client) and on real terminal resize. Verified to
 # give a stable, correct sidebar even when the build width was wrong.
 action_relayout() {
-  local cw ch sb win side
+  local cw ch sb win side dev z
   cw="$(tmux display -p -t "$SESSION" '#{client_width}' 2>/dev/null)"
   ch="$(tmux display -p -t "$SESSION" '#{client_height}' 2>/dev/null)"
   [[ "$cw" =~ ^[0-9]+$ ]] && ((cw >= 20)) || return 0
@@ -950,10 +977,17 @@ action_relayout() {
   sb="$(_sidebar_cols "$cw")"
   tmux set-option -t "$SESSION" window-size manual 2>/dev/null || true
   while read -r win; do
+    z="$(tmux display -t "$win" -p '#{window_zoomed_flag}' 2>/dev/null)" # remember collapse
     tmux resize-window -t "$win" -x "$cw" -y "$ch" 2>/dev/null || true
     side="$(tmux list-panes -t "$win" -F '#{pane_id}|#{@gtmux}' 2>/dev/null |
       awk -F'|' '$2=="side"{print $1}')"
     [[ -n "$side" ]] && tmux resize-pane -t "$side" -x "$sb" 2>/dev/null || true
+    # resize-window un-zooms; if this window's sidebar was collapsed, re-collapse
+    if [[ "$z" == 1 && "$(tmux display -t "$win" -p '#{window_zoomed_flag}' 2>/dev/null)" != 1 ]]; then
+      dev="$(tmux list-panes -t "$win" -F '#{pane_id}|#{@gtmux}' 2>/dev/null |
+        awk -F'|' '$2=="dev"{print $1}')"
+      [[ -n "$dev" ]] && tmux resize-pane -Z -t "$dev" 2>/dev/null || true
+    fi
   done < <(tmux list-windows -t "$SESSION" -F '#{window_id}')
   _refresh_status # redraw status (● LOG path) on re-focus
 }
@@ -1048,9 +1082,42 @@ bind_keys() {
     "$(t m_next)" n "next-window" \
     "" \
     "$(t m_detach)" d "detach-client" \
-    "$(t m_kill)" x "kill-session -t $SESSION"
+    "$(t m_kill)" x "run-shell -b '$SELF _kill'"
 
   bind_mode
+}
+
+# gtmux's prefix-table bindings are SERVER-global (they leak into other sessions
+# and would survive the session). Undo them: drop what has no stock default and
+# restore the stock binding where we displaced one. Called by `kill` / menu x.
+action_unbind() {
+  local k
+  for k in b B Enter C-c e g k; do tmux unbind-key -T prefix "$k" 2>/dev/null || true; done
+  tmux bind-key -T prefix Up select-pane -U 2>/dev/null || true
+  tmux bind-key -T prefix Down select-pane -D 2>/dev/null || true
+  tmux bind-key -T prefix m select-pane -m 2>/dev/null || true
+  tmux bind-key -T prefix M select-pane -M 2>/dev/null || true
+  tmux bind-key -T prefix E select-layout -E 2>/dev/null || true
+  if [[ "$MENU_KEY" == Space ]]; then
+    tmux bind-key -T prefix Space next-layout 2>/dev/null || true
+  else
+    tmux unbind-key -T prefix "$MENU_KEY" 2>/dev/null || true
+  fi
+  tmux unbind-key -a -q -T gtmux 2>/dev/null || true # drop the mode key-table
+}
+
+# Full teardown: restore bindings, remove the temp host-list dir, kill the session.
+action_kill() {
+  local devf wd
+  devf="$(tmux show-option -t "$SESSION" -qv @gtmux_devices 2>/dev/null)"
+  action_unbind
+  if [[ -n "$devf" ]]; then
+    wd="${devf%/.devices}"
+    case "$wd" in
+    "${TMPDIR:-/tmp}"/gtmux-*) rm -rf "$wd" ;; # only our own temp dir
+    esac
+  fi
+  tmux kill-session -t "$SESSION" 2>/dev/null && echo killed || t no_session
 }
 
 # Sticky "GTMUX mode" (Vim-normal-like): after Prefix g, keys work WITHOUT prefix
@@ -1104,9 +1171,10 @@ open)
   action_open "$@"
   ;;
 attach) tmux attach -t "$SESSION" ;;
-kill) tmux kill-session -t "$SESSION" 2>/dev/null && echo killed || t no_session ;;
+kill) action_kill ;;
+version | -V | --version) echo "gtmux $GTMUX_VERSION" ;;
 rebind) bind_keys && t rebound && echo ;;
-help | -h | --help) sed -n '2,35p' "$SELF" | sed 's/^#\{0,1\} \{0,1\}//' ;;
+help | -h | --help) sed -n '2,36p' "$SELF" | sed 's/^#\{0,1\} \{0,1\}//' ;;
 _sidebar)
   shift
   action_sidebar "$@"
