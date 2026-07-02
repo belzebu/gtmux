@@ -36,7 +36,7 @@
 #      GTMUX_LOG_FORMAT=plain|raw|both   (saved log: stripped / original / both)
 set -u
 
-GTMUX_VERSION="1.1.0"
+GTMUX_VERSION="1.1.1"
 SESSION="${GTMUX_SESSION:-gtmux}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")" # absolute + rename-proof
@@ -1202,6 +1202,7 @@ _toggle_side)
   action_toggle_side "$@"
   ;;
 _toggle_side_all) action_toggle_side_all ;;
+_kill) action_kill ;;
 _relayout) action_relayout ;;
 _sidebar_poke) action_sidebar_poke ;;
 _monitor)
