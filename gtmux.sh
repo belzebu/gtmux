@@ -37,7 +37,7 @@
 #      GTMUX_IDLE_WARN=600   (sidebar idle column turns yellow after N seconds)
 set -u
 
-GTMUX_VERSION="1.2.4"
+GTMUX_VERSION="1.2.5"
 SESSION="${GTMUX_SESSION:-gtmux}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")" # absolute + rename-proof
@@ -1155,6 +1155,16 @@ action_relayout() {
       [[ -n "$dev" ]] && tmux resize-pane -Z -t "$dev" 2>/dev/null || true
     fi
   done < <(tmux list-windows -t "$SESSION" -F '#{window_id}')
+  # Kick every host shell with a WINCH so it re-reads the FINAL pane size.
+  # Older shells/terminals (seen on older WSL laptops) can keep a stale width
+  # through the resize storm — typed input then wraps to the next line with a
+  # weird indent. Done before the hold lifts, so the prompt redraws this causes
+  # are discounted by the blanket leave-markers below.
+  local _p _pid
+  while IFS='|' read -r _p _pid; do
+    [[ "$_pid" =~ ^[0-9]+$ ]] && kill -WINCH "$_pid" 2>/dev/null
+  done < <(tmux list-panes -s -t "$SESSION" -F '#{pane_id}|#{pane_pid}|#{@gtmux}' 2>/dev/null |
+    awk -F'|' '$3=="dev"{print $1"|"$2}')
   # Blanket leave-markers stamped at loop END: every prompt-redraw stamp from
   # the resizes above is ≤ now, so the +2s guard discounts them all. Then lift
   # the hold.
