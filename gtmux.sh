@@ -34,9 +34,10 @@
 # Env: GTMUX_SESSION=gtmux  GTMUX_KEY=Space  IPS_FILE=./ip.txt  LOGROOT=.
 #      GTMUX_SIDEBAR_W=20%   GTMUX_LANG=zh|en|auto   GTMUX_LOG=off|on
 #      GTMUX_LOG_FORMAT=plain|raw|both   (saved log: stripped / original / both)
+#      GTMUX_IDLE_WARN=600   (sidebar idle column turns yellow after N seconds)
 set -u
 
-GTMUX_VERSION="1.1.3"
+GTMUX_VERSION="1.2.0"
 SESSION="${GTMUX_SESSION:-gtmux}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")" # absolute + rename-proof
@@ -46,6 +47,7 @@ MENU_KEY="${GTMUX_KEY:-Space}"
 SIDEBAR_W="${GTMUX_SIDEBAR_W:-20%}" # % scales with the screen; or fixed cols e.g. 30
 GTMUX_LOG="${GTMUX_LOG:-off}"       # auto-start per-host logging at open: off|on
 GTMUX_LOG_FORMAT="${GTMUX_LOG_FORMAT:-plain}" # saved log: plain | raw | both
+IDLE_WARN="${GTMUX_IDLE_WARN:-600}" # sidebar idle turns yellow after N seconds
 SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
 
 # ---- i18n -------------------------------------------------------------------
@@ -514,17 +516,50 @@ action_sidebar() {
   [[ -n "$sess" ]] && SESSION="$sess"
   sync_lang || true # follow the session language now that SESSION is known
   read_ips 2>/dev/null || IPS=("${T[no_ipfile_short]}")
+  # idle string+colour for a host row: "" if unknown; green ● when output ≤10s
+  # ago; then 45s / 3m / 1h05 / 2d, dim — yellow once idle ≥ IDLE_WARN.
+  _idle_of() { # $1 = seconds since last output → sets IDLE (padded, coloured)
+    local d="$1" s
+    if ((d <= 10)); then
+      IDLE=$'    \033[32m●\033[0m'
+      return
+    fi
+    if ((d < 60)); then s="${d}s"
+    elif ((d < 3600)); then s="$((d / 60))m"
+    elif ((d < 86400)); then printf -v s '%dh%02d' $((d / 3600)) $(((d % 3600) / 60))
+    else s="$((d / 86400))d"; fi
+    printf -v IDLE '%5s' "$s"
+    if ((d >= IDLE_WARN)); then IDLE=$'\033[33m'"$IDLE"$'\033[0m'; else IDLE=$'\033[2m'"$IDLE"$'\033[0m'; fi
+  }
+
   render_sidebar() {
-    printf '\033[H\033[2J'
-    printf ' \033[1mgtmux\033[0m\n'
-    printf ' \033[2m%s %s\033[0m\n' "${#IPS[@]}" "${T[hosts]}"
+    # In-place repaint: home the cursor, erase each line to EOL as we go, and
+    # erase below at the end — no full-screen clear, so no flicker even though
+    # the idle column now changes every refresh.
+    printf '\033[H'
+    printf ' \033[1mgtmux\033[0m\033[K\n'
+    printf ' \033[2m%s %s\033[0m\033[K\n' "${#IPS[@]}" "${T[hosts]}"
     # (LOG and MODE state live in the bottom status bar, not in the sidebar.)
-    printf ' ────────────────\n'
+    printf ' ────────────────\033[K\n'
     # width of this sidebar pane → truncate labels so each host is one line
     local sw avail i num lbl
     sw="$(tmux display -p -t "${TMUX_PANE:-}" '#{pane_width}' 2>/dev/null)"
     [[ "$sw" =~ ^[0-9]+$ ]] || sw=20
-    avail=$((sw - 9)) # widest line is the reverse-video current row
+    # Idle column (hidden on narrow sidebars). Source: #{window_activity} = the
+    # window's last OUTPUT time — one list-windows call covers every host.
+    # Background windows are clean (their sidebars sleep, so the only output is
+    # the host's own); the CURRENT row is skipped — our own repaints would keep
+    # bumping this window's activity, and you're looking at that pane anyway.
+    local idlecol=0 now widx ts
+    local -A act=()
+    ((sw >= 18)) && idlecol=1
+    if ((idlecol)); then
+      now="${EPOCHSECONDS:-$(date +%s)}"
+      while IFS='|' read -r widx ts; do act[$widx]="$ts"; done < <(
+        tmux list-windows -t "$SESSION" -F '#{window_index}|#{window_activity}' 2>/dev/null
+      )
+    fi
+    avail=$((sw - 9 - (idlecol ? 6 : 0)))
     ((avail < 0)) && avail=0
     # Viewport: if there are more hosts than fit the pane, show a window around
     # the CURRENT host so its ▸ is always visible, with ↑/↓ counts for the rest.
@@ -542,43 +577,50 @@ action_sidebar() {
       ((start > total - rows)) && start=$((total - rows))
       end=$((start + rows))
     fi
-    ((start > 0)) && printf ' \033[2m   ↑ %d\033[0m\n' "$start"
+    ((start > 0)) && printf ' \033[2m   ↑ %d\033[0m\033[K\n' "$start"
+    local IDLE
     for ((i = start; i < end; i++)); do
       num=$((base + i)) # = tmux window number = the Prefix+N to press
       lbl="${IPS[$i]}"
       ((${#lbl} > avail)) && lbl="${lbl:0:avail}"
+      IDLE=""
+      if ((idlecol && i != cur)); then
+        ts="${act[$num]:-}"
+        [[ "$ts" =~ ^[0-9]+$ ]] && _idle_of "$((now > ts ? now - ts : 0))"
+      fi
       if ((i == cur)); then
-        printf ' \033[7m %02d ▸ %s \033[0m\n' "$num" "$lbl"
+        printf ' \033[7m %02d ▸ %-*s \033[0m\033[K\n' "$num" "$avail" "$lbl"
       else
-        printf ' \033[36m%02d\033[0m   \033[2m%s\033[0m\n' "$num" "$lbl"
+        printf ' \033[36m%02d\033[0m   \033[2m%-*s\033[0m%s\033[K\n' "$num" "$avail" "$lbl" "$IDLE"
       fi
     done
-    ((end < total)) && printf ' \033[2m   ↓ %d\033[0m\n' "$((total - end))"
+    ((end < total)) && printf ' \033[2m   ↓ %d\033[0m\033[K\n' "$((total - end))"
     # monitors (dynamic): windows named mon-*, jump with Prefix+their number
     local mons widx wname
     mons="$(tmux list-windows -t "$SESSION" -F '#{window_index}|#{window_name}' 2>/dev/null |
       awk -F'|' '$2 ~ /^mon-/')"
     if [[ -n "$mons" ]]; then
-      printf ' ────────────────\n'
-      printf ' \033[1m%s\033[0m\n' "${T[monitors]}"
+      printf ' ────────────────\033[K\n'
+      printf ' \033[1m%s\033[0m\033[K\n' "${T[monitors]}"
       while IFS='|' read -r widx wname; do
         [[ -n "$widx" ]] || continue
-        printf ' \033[33m%02d\033[0m \033[2m%s\033[0m\n' "$widx" "${wname#mon-}"
+        printf ' \033[33m%02d\033[0m \033[2m%s\033[0m\033[K\n' "$widx" "${wname#mon-}"
       done <<<"$mons"
     fi
     # Only show the key hints if the sidebar is wide enough; on a narrow pane
     # they would wrap one char per line, so drop them and keep the host list.
     if ((sw >= 15)); then
-      printf ' ────────────────\n'
-      printf ' \033[2m%s\033[0m\n' "${T[h_jump]}"
-      printf ' \033[2m%s\033[0m\n' "${T[h_jumpn]}"
-      printf ' \033[2m%s\033[0m\n' "${T[h_updown]}"
-      printf ' \033[2m%s\033[0m\n' "${T[h_collapse]}"
-      printf ' \033[2m%s\033[0m\n' "${T[h_mon]}"
-      printf ' \033[2m%s\033[0m\n' "${T[h_bcast]}"
-      printf ' \033[2m%s\033[0m\n' "${T[h_enter]}"
-      printf ' \033[2m%s\033[0m\n' "${T[h_menu]}"
+      printf ' ────────────────\033[K\n'
+      printf ' \033[2m%s\033[0m\033[K\n' "${T[h_jump]}"
+      printf ' \033[2m%s\033[0m\033[K\n' "${T[h_jumpn]}"
+      printf ' \033[2m%s\033[0m\033[K\n' "${T[h_updown]}"
+      printf ' \033[2m%s\033[0m\033[K\n' "${T[h_collapse]}"
+      printf ' \033[2m%s\033[0m\033[K\n' "${T[h_mon]}"
+      printf ' \033[2m%s\033[0m\033[K\n' "${T[h_bcast]}"
+      printf ' \033[2m%s\033[0m\033[K\n' "${T[h_enter]}"
+      printf ' \033[2m%s\033[0m\033[K\n' "${T[h_menu]}"
     fi
+    printf '\033[J' # erase anything left below (we no longer clear the screen)
   }
   # Repaint every 2s only when content changed (no flicker) — AND skip entirely
   # when this window isn't on screen, so 29 of 30 sidebars stay idle. Render once
@@ -1174,7 +1216,7 @@ attach) tmux attach -t "$SESSION" ;;
 kill) action_kill ;;
 version | -V | --version) echo "gtmux $GTMUX_VERSION" ;;
 rebind) bind_keys && t rebound && echo ;;
-help | -h | --help) sed -n '2,36p' "$SELF" | sed 's/^#\{0,1\} \{0,1\}//' ;;
+help | -h | --help) sed -n '2,37p' "$SELF" | sed 's/^#\{0,1\} \{0,1\}//' ;;
 _sidebar)
   shift
   action_sidebar "$@"

@@ -1,6 +1,6 @@
 # gtmux
 
-**v1.1.3** — `./gtmux.sh version`
+**v1.2.0** — `./gtmux.sh version`
 
 A keyboard-light **tmux multi-host manager**. One window per host with a
 persistent left sidebar, one-key menu, broadcast, per-host logging, and a
@@ -144,6 +144,7 @@ never touches real text. While logging is on, the bottom status bar shows
 | `GTMUX_LANG` | `zh` | UI language: `zh`, `en`, or `auto` (detect from `$LANG`) |
 | `GTMUX_LOG` | `off` | auto-start per-host logging at `open` (`off`/`on`); `-l <path>` also starts it |
 | `GTMUX_LOG_FORMAT` | `plain` | saved log format: `plain` (ANSI stripped), `raw` (original), or `both` (writes `<host>.log` + `<host>.raw.log`) |
+| `GTMUX_IDLE_WARN` | `600` | sidebar idle column turns yellow after this many seconds |
 
 Set at `open` and stored on the session (survives detach/attach). Switch it
 **live** from the menu (`Prefix Space` → *Language*) — the menu relabels and the
@@ -161,6 +162,13 @@ GTMUX_LANG=en` in your shell rc.
   own position (so duplicate IPs stay distinguishable), scrolls to keep the
   current host visible with many hosts, and lists live monitors. The status bar
   carries the run state: the log path while logging, and a `●MODE` badge.
+- Each host row shows an **idle column**: a green `●` while the host produced
+  output in the last 10 s, then `45s / 3m / 1h05 / 2d` since its last output
+  (yellow once past `GTMUX_IDLE_WARN`). Great for spotting a DUT that went
+  quiet mid-test. It reads `#{window_activity}` (one call per refresh) and the
+  sidebar repaints in place — no clear-screen, so no flicker. The current
+  window's own row shows no idle (you're looking at it, and our own repaints
+  would skew it); hidden on very narrow sidebars.
 - Broadcast / ssh-all / logging iterate the host panes via `send-keys` /
   `pipe-pane` across all windows — no `synchronize-panes` needed.
 - Monitors are non-destructive: separate windows whose tiles mirror host panes
