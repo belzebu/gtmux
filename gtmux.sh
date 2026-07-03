@@ -37,7 +37,7 @@
 #      GTMUX_IDLE_WARN=600   (sidebar idle column turns yellow after N seconds)
 set -u
 
-GTMUX_VERSION="1.2.0"
+GTMUX_VERSION="1.2.1"
 SESSION="${GTMUX_SESSION:-gtmux}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")" # absolute + rename-proof
@@ -479,11 +479,23 @@ action_open() {
   tmux set -t "$SESSION" pane-base-index 1 2>/dev/null || true
   tmux move-window -r -t "$SESSION" 2>/dev/null || true
   tmux set -t "$SESSION" mouse on 2>/dev/null || true
+  # No focus events: on window switch they make a local shell (zsh/p10k)
+  # redraw its prompt — pane output right after you leave, which the idle
+  # tracker would mistake for host activity.
+  tmux set -t "$SESSION" focus-events off 2>/dev/null || true
   # (pane-border-status is per-window — build_window sets it off on each window)
 
   local i base
   base="$(tmux list-windows -t "$SESSION" -F '#{window_index}' | head -1)"
   for i in "${!IPS[@]}"; do build_window "$i" "${IPS[$i]}" "$d" "$base"; done
+  # Seed the idle tracker: every host's "last real output" = build time. Doing
+  # it here (one write, all hosts) — the sidebars must NOT seed lazily: at
+  # activation tmux has already stamped window_activity with the switch itself,
+  # so a lazy seed would read "just now" and fake a fresh-output green dot.
+  local _acts="" _ts
+  _ts="$(date +%s)"
+  for i in "${!IPS[@]}"; do _acts+="$((base + i))=$_ts "; done
+  tmux set-option -t "$SESSION" @gtmux_acts "${_acts% }"
 
   bind_keys
   tmux select-window -t "${SESSION}:${base}"
@@ -532,6 +544,84 @@ action_sidebar() {
     if ((d >= IDLE_WARN)); then IDLE=$'\033[33m'"$IDLE"$'\033[0m'; else IDLE=$'\033[2m'"$IDLE"$'\033[0m'; fi
   }
 
+  # ---- true last-output tracking ----
+  # #{window_activity} has two catches (verified): (1) it is NOT stamped for
+  # the CURRENT window — host output while you watch is invisible there; (2) a
+  # single stamp lands right after a window becomes current (our sidebar's
+  # first repaint), which lingers after you leave and looks like fresh output.
+  # So: the current host is tracked by HASHING its pane content each refresh
+  # (one capture), and background hosts use window_activity gated by a leave-
+  # marker (@gtmux_lefts, written by the switch hook) that discounts stamps
+  # from the visit. Corrected times live in @gtmux_acts (idx=epoch …).
+  _track_activity() { # fills WACT/ACTS, sets NOW; persists ACTS when changed
+    local widx ts lastf kv a left idx h changed=0
+    local -A WLAST=()
+    NOW="${EPOCHSECONDS:-$(date +%s)}"
+    WACT=()
+    while IFS='|' read -r widx ts lastf; do
+      WACT[$widx]="$ts"
+      WLAST[$widx]="$lastf"
+    done < <(
+      tmux list-windows -t "$SESSION" -F '#{window_index}|#{window_activity}|#{window_last_flag}' 2>/dev/null
+    )
+    ACTS=()
+    for kv in $(tmux show-option -t "$SESSION" -qv @gtmux_acts 2>/dev/null); do
+      ACTS[${kv%%=*}]="${kv#*=}"
+    done
+    local -A LEFTS=()
+    for kv in $(tmux show-option -t "$SESSION" -qv @gtmux_lefts 2>/dev/null); do
+      LEFTS[${kv%%=*}]="${kv#*=}"
+    done
+    # own host (window_activity is frozen for the current window): real output
+    # grows the pane's history or moves its cursor — an in-place prompt redraw
+    # (e.g. a clock in the prompt) does neither, so it doesn't false-positive.
+    [[ -n "$MYDEV" ]] || MYDEV="$(tmux list-panes -t "$MYWIN" -F '#{pane_id}|#{@gtmux}' 2>/dev/null |
+      awk -F'|' '$2=="dev"{print $1}')"
+    if [[ -n "$MYDEV" ]]; then
+      h="$(tmux display -p -t "$MYDEV" '#{history_size}:#{cursor_x}:#{cursor_y}' 2>/dev/null)"
+      if [[ -n "$h" && "$h" != "$MYHASH" ]]; then
+        # first probe after (re)activation is a baseline (absorbs resize reflow)
+        [[ -n "$MYHASH" ]] && {
+          ACTS[$MYIDX]="$NOW"
+          changed=1
+        }
+        MYHASH="$h"
+      fi
+    fi
+    # (No lazy seeding: open pre-seeds @gtmux_acts for every host. A missing
+    # entry stays blank until real evidence — window_activity at activation is
+    # the switch stamp, not host output, so seeding from it would lie.)
+    for idx in "${!WACT[@]}"; do
+      ((idx == MYIDX)) && continue
+      a="${WACT[$idx]}"
+      [[ "$a" =~ ^[0-9]+$ ]] || continue
+      left="${LEFTS[$idx]:-}"
+      if [[ -z "$left" ]]; then
+        # No leave-marker yet. If this is the window we JUST came from, its
+        # activity may be its visit-time stamp and the marker (written by the
+        # switch hook) may not have landed — don't trust it.
+        if [[ "${WLAST[$idx]:-0}" != 1 && "${ACTS[$idx]:-}" != "$a" ]]; then
+          ACTS[$idx]="$a"
+          changed=1
+        fi
+      elif ((a > left + 2)) && [[ "${ACTS[$idx]:-}" != "$a" ]]; then
+        # +2s guard band after a visit: swallows the focus-out prompt redraw
+        # a local shell may emit right as you leave (belt for focus-events off)
+        ACTS[$idx]="$a"
+        changed=1
+      fi
+    done
+    if ((changed)); then
+      # The window may have been switched away while we computed (we passed the
+      # active check at wake-up). An in-flight write evaluated with a stale
+      # leave-marker is exactly how a visit corrupted idle values — re-check
+      # we're still the active window before persisting, else drop this round.
+      [[ "$(tmux display -p -t "$self" '#{window_active}' 2>/dev/null)" == 1 ]] || return 0
+      local out="" k
+      for k in "${!ACTS[@]}"; do out+="$k=${ACTS[$k]} "; done
+      tmux set-option -t "$SESSION" @gtmux_acts "${out% }" 2>/dev/null
+    fi
+  }
   render_sidebar() {
     # In-place repaint: home the cursor, erase each line to EOL as we go, and
     # erase below at the end — no full-screen clear, so no flicker even though
@@ -545,20 +635,11 @@ action_sidebar() {
     local sw avail i num lbl
     sw="$(tmux display -p -t "${TMUX_PANE:-}" '#{pane_width}' 2>/dev/null)"
     [[ "$sw" =~ ^[0-9]+$ ]] || sw=20
-    # Idle column (hidden on narrow sidebars). Source: #{window_activity} = the
-    # window's last OUTPUT time — one list-windows call covers every host.
-    # Background windows are clean (their sidebars sleep, so the only output is
-    # the host's own); the CURRENT row is skipped — our own repaints would keep
-    # bumping this window's activity, and you're looking at that pane anyway.
-    local idlecol=0 now widx ts
-    local -A act=()
+    # Idle column (hidden on narrow sidebars) — values come from ACTS/NOW,
+    # maintained by _track_activity in the refresh loop (true last-output
+    # times, corrected for our own repaints).
+    local idlecol=0 ts
     ((sw >= 18)) && idlecol=1
-    if ((idlecol)); then
-      now="${EPOCHSECONDS:-$(date +%s)}"
-      while IFS='|' read -r widx ts; do act[$widx]="$ts"; done < <(
-        tmux list-windows -t "$SESSION" -F '#{window_index}|#{window_activity}' 2>/dev/null
-      )
-    fi
     avail=$((sw - 9 - (idlecol ? 6 : 0)))
     ((avail < 0)) && avail=0
     # Viewport: if there are more hosts than fit the pane, show a window around
@@ -584,12 +665,12 @@ action_sidebar() {
       lbl="${IPS[$i]}"
       ((${#lbl} > avail)) && lbl="${lbl:0:avail}"
       IDLE=""
-      if ((idlecol && i != cur)); then
-        ts="${act[$num]:-}"
-        [[ "$ts" =~ ^[0-9]+$ ]] && _idle_of "$((now > ts ? now - ts : 0))"
+      if ((idlecol)); then
+        ts="${ACTS[$num]:-}"
+        [[ "$ts" =~ ^[0-9]+$ ]] && _idle_of "$((NOW > ts ? NOW - ts : 0))"
       fi
       if ((i == cur)); then
-        printf ' \033[7m %02d ▸ %-*s \033[0m\033[K\n' "$num" "$avail" "$lbl"
+        printf ' \033[7m %02d ▸ %-*s \033[0m%s\033[K\n' "$num" "$avail" "$lbl" "$IDLE"
       else
         printf ' \033[36m%02d\033[0m   \033[2m%-*s\033[0m%s\033[K\n' "$num" "$avail" "$lbl" "$IDLE"
       fi
@@ -628,13 +709,21 @@ action_sidebar() {
   # window switch by _sidebar_poke) forces an immediate repaint so status badges
   # don't lag/flicker when you switch to a window.
   local _last="" self="${TMUX_PANE:-}" c
+  local -A ACTS=() WACT=()
+  local NOW=0 MYIDX=$((base + cur)) MYDEV="" MYHASH="" MYWIN=""
+  MYWIN="$(tmux display -p -t "$self" '#{window_id}' 2>/dev/null)"
   trap '_last=' WINCH # WINCH (poke on window switch / resize) forces a repaint
+  _track_activity
   _last="$(render_sidebar)"
   printf '%s' "$_last"
   while :; do
-    sleep 2 & wait $! 2>/dev/null # interruptible by USR1
-    [[ "$(tmux display -p -t "$self" '#{window_active}' 2>/dev/null)" == 1 ]] || continue
+    sleep 2 & wait $! 2>/dev/null # interruptible by WINCH
+    if [[ "$(tmux display -p -t "$self" '#{window_active}' 2>/dev/null)" != 1 ]]; then
+      MYHASH="" # re-baseline the output probe on the next activation
+      continue
+    fi
     sync_lang && _last="" # language switched live → force a repaint
+    _track_activity
     c="$(render_sidebar)"
     if [[ "$c" != "$_last" ]]; then
       printf '%s' "$c"
@@ -769,11 +858,15 @@ _cb_logon() {
 }
 _cb_logoff() { tmux pipe-pane -t "$1"; }
 action_log_start() {
-  _LOGD="$(log_dir)" # intended log dir, set at open — create it now (lazy)
-  [[ -n "$_LOGD" ]] || {
+  _LOGD="$(log_dir)" # intended log dir, set at open — created lazily
+  if [[ -z "$_LOGD" ]]; then
     _LOGD="$LOGROOT/$(date +%Y%m%d_%H%M%S)"
-    set_log_dir "$_LOGD"
-  }
+  elif [[ "$(tmux show-option -t "$SESSION" -qv @gtmux_logging 2>/dev/null)" != 1 && -e "$_LOGD" ]]; then
+    # re-enable after a stop: the old dir was already used — start a FRESH
+    # timestamped dir under the same root instead of appending to the old one
+    _LOGD="$(dirname "$_LOGD")/$(date +%Y%m%d_%H%M%S)"
+  fi
+  set_log_dir "$_LOGD"
   mkdir -p "$_LOGD"
   foreach_dev _cb_logon
   tmux set-option -t "$SESSION" @gtmux_logging 1 # status-bar indicator on
@@ -993,9 +1086,24 @@ _refresh_status() {
 }
 
 action_sidebar_poke() {
-  local win pid
+  local win pid lastw kv out="" k
   win="$(tmux display -p -t "$SESSION" '#{window_id}' 2>/dev/null)"
   [[ -n "$win" ]] || return 0
+  # Leave-marker for the window we just came from: its sidebar's final repaint
+  # is baked into its window_activity; record "left at now" in @gtmux_lefts so
+  # idle evaluators discount it (only LATER activity counts as host output).
+  # Written BEFORE the WINCH so the woken sidebar sees it.
+  lastw="$(tmux list-windows -t "$SESSION" -F '#{window_last_flag}|#{window_index}' 2>/dev/null |
+    awk -F'|' '$1==1{print $2; exit}')"
+  if [[ -n "$lastw" ]]; then
+    local -A LEFTS=()
+    for kv in $(tmux show-option -t "$SESSION" -qv @gtmux_lefts 2>/dev/null); do
+      LEFTS[${kv%%=*}]="${kv#*=}"
+    done
+    LEFTS[$lastw]="${EPOCHSECONDS:-$(date +%s)}"
+    for k in "${!LEFTS[@]}"; do out+="$k=${LEFTS[$k]} "; done
+    tmux set-option -t "$SESSION" @gtmux_lefts "${out% }" 2>/dev/null
+  fi
   pid="$(tmux list-panes -t "$win" -F '#{@gtmux}|#{pane_pid}' 2>/dev/null |
     awk -F'|' '$1=="side"{print $2}')"
   [[ "$pid" =~ ^[0-9]+$ ]] && kill -WINCH "$pid" 2>/dev/null || true
