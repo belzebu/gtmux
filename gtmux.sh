@@ -33,11 +33,11 @@
 #
 # Env: GTMUX_SESSION=gtmux  GTMUX_KEY=Space  IPS_FILE=./ip.txt  LOGROOT=.
 #      GTMUX_SIDEBAR_W=20%   GTMUX_LANG=zh|en|auto   GTMUX_LOG=off|on
-#      GTMUX_LOG_FORMAT=plain|raw|both   (saved log: stripped / original / both)
+#      GTMUX_LOG_FORMAT=raw|plain|both   (saved log: original / stripped / both)
 #      GTMUX_IDLE_WARN=600   (sidebar idle column turns yellow after N seconds)
 set -u
 
-GTMUX_VERSION="1.2.1"
+GTMUX_VERSION="1.2.2"
 SESSION="${GTMUX_SESSION:-gtmux}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")" # absolute + rename-proof
@@ -46,7 +46,7 @@ LOGROOT="${LOGROOT:-.}"
 MENU_KEY="${GTMUX_KEY:-Space}"
 SIDEBAR_W="${GTMUX_SIDEBAR_W:-20%}" # % scales with the screen; or fixed cols e.g. 30
 GTMUX_LOG="${GTMUX_LOG:-off}"       # auto-start per-host logging at open: off|on
-GTMUX_LOG_FORMAT="${GTMUX_LOG_FORMAT:-plain}" # saved log: plain | raw | both
+GTMUX_LOG_FORMAT="${GTMUX_LOG_FORMAT:-raw}"   # saved log: raw | plain | both
 IDLE_WARN="${GTMUX_IDLE_WARN:-600}" # sidebar idle turns yellow after N seconds
 SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
 
@@ -833,7 +833,7 @@ _LOGD=""
 #   raw   → write the original stream to foo.log    (colours kept)
 #   both  → foo.log = plain, foo.raw.log = original
 action_logfilter() {
-  local file="${1:-}" fmt="${2:-plain}"
+  local file="${1:-}" fmt="${2:-raw}"
   local raw="${file%.log}.raw.log"
   # stdin → stdout with ANSI stripped (CSI colour/cursor + OSC + charset + Fe)
   _strip() {
@@ -854,7 +854,7 @@ action_logfilter() {
 _cb_logon() {
   local fmt
   fmt="$(tmux show-option -t "$SESSION" -qv @gtmux_logformat 2>/dev/null)"
-  tmux pipe-pane -t "$1" "'$SELF' _logfilter '$_LOGD/${2}.log' '${fmt:-plain}'"
+  tmux pipe-pane -t "$1" "'$SELF' _logfilter '$_LOGD/${2}.log' '${fmt:-raw}'"
 }
 _cb_logoff() { tmux pipe-pane -t "$1"; }
 action_log_start() {
@@ -888,7 +888,7 @@ action_log_stop() {
 action_logformat() {
   local cur next
   cur="$(tmux show-option -t "$SESSION" -qv @gtmux_logformat 2>/dev/null)"
-  case "${cur:-plain}" in
+  case "${cur:-raw}" in
   plain) next=raw ;;
   raw) next=both ;;
   *) next=plain ;;

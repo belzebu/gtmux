@@ -1,6 +1,6 @@
 # gtmux
 
-**v1.2.1** — `./gtmux.sh version`
+**v1.2.2** — `./gtmux.sh version`
 
 A keyboard-light **tmux multi-host manager**. One window per host with a
 persistent left sidebar, one-key menu, broadcast, per-host logging, and a
@@ -124,8 +124,8 @@ own window or broadcast.
 
 (Logging to files is separate and **off by default** — `GTMUX_LOG=on` or menu
 *start logging* — for keeping a record/for `memparse`-style analysis. Logs are
-saved as **plain text** by default (ANSI colour codes stripped on the way to
-disk); set `GTMUX_LOG_FORMAT=raw` to keep the original session output, or
+saved **raw** by default (the original session output, colours and all); set
+`GTMUX_LOG_FORMAT=plain` to strip ANSI colour codes on the way to disk, or
 `both` to write a stripped `<host>.log` **and** an untouched `<host>.raw.log`.
 You can also **cycle the format live** from the menu (`Prefix Space` → `f`).
 Stripping only removes escape sequences (which start with the ESC byte), so it
@@ -143,7 +143,7 @@ never touches real text. While logging is on, the bottom status bar shows
 | `GTMUX_SIDEBAR_W` | `20%` | sidebar width (`%` or fixed cols) |
 | `GTMUX_LANG` | `zh` | UI language: `zh`, `en`, or `auto` (detect from `$LANG`) |
 | `GTMUX_LOG` | `off` | auto-start per-host logging at `open` (`off`/`on`); `-l <path>` also starts it |
-| `GTMUX_LOG_FORMAT` | `plain` | saved log format: `plain` (ANSI stripped), `raw` (original), or `both` (writes `<host>.log` + `<host>.raw.log`) |
+| `GTMUX_LOG_FORMAT` | `raw` | saved log format: `raw` (original), `plain` (ANSI stripped), or `both` (writes `<host>.log` + `<host>.raw.log`) |
 | `GTMUX_IDLE_WARN` | `600` | sidebar idle column turns yellow after this many seconds |
 
 Set at `open` and stored on the session (survives detach/attach). Switch it
