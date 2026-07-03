@@ -36,7 +36,7 @@
 #      GTMUX_LOG_FORMAT=plain|raw|both   (saved log: stripped / original / both)
 set -u
 
-GTMUX_VERSION="1.1.1"
+GTMUX_VERSION="1.1.2"
 SESSION="${GTMUX_SESSION:-gtmux}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")" # absolute + rename-proof
@@ -215,7 +215,7 @@ _status_left() {
   #     terminals (WSL / Windows Terminal) #[default] doesn't clear reverse, so
   #     the next colour bleeds into a solid bar that eats the path.
   printf '%s%s%s' \
-    "#[bold] gtmux #[default]" \
+    "#[bold] gtmux #[default]#[fg=colour244]v${GTMUX_VERSION}#[default]  " \
     "#{?#{==:#{@gtmux_mode},1},#[bg=cyan]#[fg=black] ${T[sb_mode]} #[default] ,}" \
     "#{?#{==:#{@gtmux_logging},1},#[bg=red]#[fg=white] ● LOG #[default]#[bg=yellow]#[fg=black] #{@gtmux_logformat} #[default] #[fg=green]#{@gtmux_logdir}#[default] ,}"
 }
