@@ -37,7 +37,7 @@
 #      GTMUX_IDLE_WARN=600   (sidebar idle column turns yellow after N seconds)
 set -u
 
-GTMUX_VERSION="1.2.3"
+GTMUX_VERSION="1.2.4"
 SESSION="${GTMUX_SESSION:-gtmux}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")" # absolute + rename-proof
@@ -554,9 +554,17 @@ action_sidebar() {
   # marker (@gtmux_lefts, written by the switch hook) that discounts stamps
   # from the visit. Corrected times live in @gtmux_acts (idx=epoch …).
   _track_activity() { # fills WACT/ACTS, sets NOW; persists ACTS when changed
-    local widx ts lastf kv a left idx h changed=0
+    local widx ts lastf kv a left idx h changed=0 hold
     local -A WLAST=()
     NOW="${EPOCHSECONDS:-$(date +%s)}"
+    # relayout in progress? Its resizes WINCH every pane into prompt redraws —
+    # skip this whole round (and re-baseline the probe) rather than eat them.
+    # A hold older than 15s is stale (relayout died) and is ignored.
+    hold="$(tmux show-option -t "$SESSION" -qv @gtmux_hold 2>/dev/null)"
+    if [[ "$hold" =~ ^[0-9]+$ ]] && ((hold > 0 && NOW - hold < 15)); then
+      MYHASH=""
+      return 0
+    fi
     WACT=()
     while IFS='|' read -r widx ts lastf; do
       WACT[$widx]="$ts"
@@ -1128,6 +1136,11 @@ action_relayout() {
   [[ "$cw" =~ ^[0-9]+$ ]] && ((cw >= 20)) || return 0
   [[ "$ch" =~ ^[0-9]+$ ]] && ((ch >= 4)) || ch=24
   sb="$(_sidebar_cols "$cw")"
+  # HOLD the idle tracker while we resize: with many windows this loop takes
+  # seconds, each resize WINCHes the pane's shell into a prompt redraw, and a
+  # sidebar tick landing mid-loop would eat those stamps as host activity
+  # (seen as: a resize resetting most hosts' idle to ●, except the last few).
+  tmux set-option -t "$SESSION" @gtmux_hold "${EPOCHSECONDS:-$(date +%s)}" 2>/dev/null
   tmux set-option -t "$SESSION" window-size manual 2>/dev/null || true
   while read -r win; do
     z="$(tmux display -t "$win" -p '#{window_zoomed_flag}' 2>/dev/null)" # remember collapse
@@ -1142,13 +1155,14 @@ action_relayout() {
       [[ -n "$dev" ]] && tmux resize-pane -Z -t "$dev" 2>/dev/null || true
     fi
   done < <(tmux list-windows -t "$SESSION" -F '#{window_id}')
-  # A resize makes every pane's shell redraw its prompt (WINCH) — real pane
-  # output that is NOT host activity. Blanket leave-markers discount any stamp
-  # within the guard band, so idle times survive a terminal resize.
+  # Blanket leave-markers stamped at loop END: every prompt-redraw stamp from
+  # the resizes above is ≤ now, so the +2s guard discounts them all. Then lift
+  # the hold.
   local _lf="" _w _ts
   _ts="${EPOCHSECONDS:-$(date +%s)}"
   while read -r _w; do _lf+="$_w=$_ts "; done < <(tmux list-windows -t "$SESSION" -F '#{window_index}')
   [[ -n "$_lf" ]] && tmux set-option -t "$SESSION" @gtmux_lefts "${_lf% }" 2>/dev/null
+  tmux set-option -t "$SESSION" @gtmux_hold 0 2>/dev/null
   _refresh_status # redraw status (● LOG path) on re-focus
 }
 

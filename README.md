@@ -1,6 +1,6 @@
 # gtmux
 
-**v1.2.3** — `./gtmux.sh version`
+**v1.2.4** — `./gtmux.sh version`
 
 A keyboard-light **tmux multi-host manager**. One window per host with a
 persistent left sidebar, one-key menu, broadcast, per-host logging, and a
