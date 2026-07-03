@@ -36,7 +36,7 @@
 #      GTMUX_LOG_FORMAT=plain|raw|both   (saved log: stripped / original / both)
 set -u
 
-GTMUX_VERSION="1.1.2"
+GTMUX_VERSION="1.1.3"
 SESSION="${GTMUX_SESSION:-gtmux}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")" # absolute + rename-proof
@@ -108,7 +108,7 @@ load_lang() {
     [opened]="已開 %d 台(純 shell 未 ssh,log 預設關)。log 目錄 %s(選單 l 開 log)"
     [opened_hint]="進入後:Prefix ↑↓ 換台 · Prefix+%s 選單 · Prefix b 廣播"
     [no_session]="session 不存在" [rebound]="已重新綁定快捷鍵"
-    [status_right]="Prefix+%s 選單 · Prefix ↑↓ 換台 · Prefix b 廣播"
+    [status_right]="Pfx %s 選單"
   )
 else
   T=(
@@ -157,7 +157,7 @@ else
     [opened]="opened %d hosts (plain shells, no ssh, logging off). log dir %s (menu 'l' to start)"
     [opened_hint]="inside: Prefix ↑↓ switch · Prefix+%s menu · Prefix b broadcast"
     [no_session]="no such session" [rebound]="keys rebound"
-    [status_right]="Prefix+%s menu · Prefix ↑↓ switch · Prefix b broadcast"
+    [status_right]="Pfx %s menu"
   )
   fi
 }
