@@ -180,6 +180,46 @@ Set at `open` and stored on the session (survives detach/attach). Switch it
 sidebar repaints within ~2s. To make a non-default permanent, `export
 GTMUX_LANG=en` in your shell rc.
 
+## Tools
+
+### `tools/memcheck.sh` — did memtester pass on every host?
+
+Point it at a log run (folder, `.tar.gz`, or single `.log` files):
+
+```
+$ tools/memcheck.sh 20261207_102915_ALT_Config1_Memory_test_25N.tar.gz
+HOST             RESULT            LOOPS            OK  FAIL  FIRST FAILURE
+192.168.1.1      PASS          1410/1410   25380/25380     0
+192.168.1.2      FAIL          1410/1410   25379/25380     2  loop 233 Compare XOR
+192.168.1.3      FAIL          1410/1410   25379/25380     0  loop 500 Bit Flip: no ok
+192.168.1.4      INCOMPLETE     812/1410   14616/14616     0  stopped in loop 812 (no "Done.")
+…
+10 hosts: 8 PASS, 2 not PASS
+```
+
+| Result | Meaning |
+|--------|---------|
+| `PASS` | `Done.` after the last loop, every test item printed `ok`, no `FAILURE` |
+| `FAIL` | a `FAILURE` line, **or** a test item without `ok` (shows the first: loop + test) |
+| `INCOMPLETE` | memtester started but never printed `Done.` (killed, Ctrl-C, reboot…) |
+| `NO-TEST` | no memtester run in that log |
+
+`OK` = items that printed `ok` / items run (memtester prints `ok` only for an
+item that **passed**), so a failure is caught even if its `FAILURE` text never
+reached the log, and every loop must run as many items as loop 1. A run cut
+off mid-item isn't counted as a failure for that last item — it's `INCOMPLETE`.
+
+Checked against memtester 4.7.1's source and a fault-injected build run in a
+terminal: a failed item prints no `ok` and no newline, so its name is glued to
+the next item (`  Compare XOR : Compare SUB : ok`), and its `FAILURE` lines
+(stderr) can appear *before* the item name. memcheck counts every `: ` on an
+item line as one item, so these are still counted and named correctly.
+
+Exit code `0` only if every host is `PASS` (`1` otherwise, `2` = bad
+arguments), so it can gate a script. If the run folder has a gtmux `run.txt`,
+its test / config / temp are printed on top. Needs only bash and perl (stock
+on macOS and Linux); ~2 s for a 10-host, 900 MB run.
+
 ## How it works
 
 - Each host = a tmux **window**, split `[ sidebar | host shell ]`. The host
