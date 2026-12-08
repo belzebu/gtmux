@@ -1,6 +1,6 @@
 # gtmux
 
-**v1.2.5** — `./gtmux.sh version`
+**v1.3.0** — `./gtmux.sh version`
 
 A keyboard-light **tmux multi-host manager**. One window per host with a
 persistent left sidebar, one-key menu, broadcast, per-host logging, and a
@@ -86,7 +86,7 @@ menu (`c` = ssh all) or type into a host yourself.
 
 Like Vim's normal mode: press `Prefix g` once, then drive everything **without
 the prefix** — `1`-`9` jump, `b` broadcast, `m` monitor, `e` collapse, `l`/`s`
-log, `c` ssh-all, `C-c` Ctrl-C, `↑`/`↓` or `p`/`n` switch. The status bar shows
+log start/stop, `L` log path, `c` ssh-all, `C-c` Ctrl-C, `↑`/`↓` or `p`/`n` switch. The status bar shows
 a `●MODE` badge. Press `Esc` or `q` to return to normal typing. Great for doing
 several fleet actions in a row.
 
@@ -132,6 +132,35 @@ Stripping only removes escape sequences (which start with the ESC byte), so it
 never touches real text. While logging is on, the bottom status bar shows
 ` ● LOG `, the current **format**, and the log directory path.)
 
+### Named log runs
+
+*Start logging* (menu `l`, or `l` in GTMUX mode) asks four quick questions:
+
+| # | Prompt | Goes into |
+|---|--------|-----------|
+| ① | test name | folder name |
+| ② | config | folder name |
+| ③ | temperature °C | folder name — `85`/`85C` → `85C`, `-40` → `N40C` |
+| ④ | note | `run.txt` only |
+
+```
+<LOGROOT>/20261208_103000_burnin_cfgA_N40C/
+    1.log  2.log  …  run.txt
+```
+
+- Any field may be left blank and is then left out of the name (all blank →
+  just the timestamp). `Esc` cancels — logging doesn't start.
+- Test / config / temperature are **pre-filled with the last run's answers**,
+  so a temperature sweep is `Enter`, `Enter`, *new temp*, `Enter`, `Enter`.
+- Spaces become `-`; characters that can't go in a folder name are dropped.
+- Every start makes a **new** folder; nothing is appended to an old run.
+  If logging is already on, `l` keeps the current run (no prompt).
+- `run.txt` records test, config, temp, note, host count, `start:` / `stop:`
+  times, log format, gtmux version and the host list — so you can search old
+  runs later, e.g. `grep -l 'temp:    N40C' */run.txt`.
+- *Change log path* (`L`) asks for the root path first, then the same four
+  questions; the run that was logging gets its `stop:` stamped.
+
 ## Configuration (env vars)
 
 | Var | Default | Meaning |
@@ -139,7 +168,7 @@ never touches real text. While logging is on, the bottom status bar shows
 | `GTMUX_SESSION` | `gtmux` | tmux session name |
 | `GTMUX_KEY` | `Space` | key that opens the menu |
 | `IPS_FILE` | `./ip.txt` | host list |
-| `LOGROOT` | `.` | log root (a timestamped subdir is created under it) |
+| `LOGROOT` | `.` | log root (each run gets a `<timestamp>[_test][_config][_temp]` subdir) |
 | `GTMUX_SIDEBAR_W` | `20%` | sidebar width (`%` or fixed cols) |
 | `GTMUX_LANG` | `zh` | UI language: `zh`, `en`, or `auto` (detect from `$LANG`) |
 | `GTMUX_LOG` | `off` | auto-start per-host logging at `open` (`off`/`on`); `-l <path>` also starts it |

@@ -37,7 +37,7 @@
 #      GTMUX_IDLE_WARN=600   (sidebar idle column turns yellow after N seconds)
 set -u
 
-GTMUX_VERSION="1.2.5"
+GTMUX_VERSION="1.3.0"
 SESSION="${GTMUX_SESSION:-gtmux}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")" # absolute + rename-proof
@@ -85,7 +85,9 @@ load_lang() {
     [sb_mode]="●MODE"
     [m_detach]="離開(保留 session,可 attach 回來)" [m_kill]="關閉並刪除 session"
     [p_bcast_send]="廣播+送出:" [p_bcast_nosend]="廣播不送出:"
-    [p_monitor]="監視:" [p_logpath]="log 路徑:" [p_bcastkey]="按鍵(如 C-c):"
+    [p_monitor]="監視:" [p_logpath]="log 路徑:"
+    [p_ltest]="① 測試名稱:" [p_lconfig]="② config:" [p_ltemp]="③ 溫度°C(-40→N40C):"
+    [p_lnote]="④ 備註(只記在 run.txt):" [p_bcastkey]="按鍵(如 C-c):"
     [m_ctrlc]="送 Ctrl-C 給全部" [m_bcastkey]="廣播按鍵(自訂…)"
     [m_keys]="快速按鍵 →" [key_sent]="已對 %d 台送按鍵:%s"
     [bcast_sent]="已廣播並送出 → %d 台"
@@ -134,7 +136,9 @@ else
     [sb_mode]="●MODE"
     [m_detach]="detach (keep session, attach later)" [m_kill]="kill session"
     [p_bcast_send]="broadcast+send:" [p_bcast_nosend]="broadcast, no send:"
-    [p_monitor]="monitor:" [p_logpath]="log path:" [p_bcastkey]="key (e.g. C-c):"
+    [p_monitor]="monitor:" [p_logpath]="log path:"
+    [p_ltest]="① test name:" [p_lconfig]="② config:" [p_ltemp]="③ temp °C (-40 → N40C):"
+    [p_lnote]="④ note (run.txt only):" [p_bcastkey]="key (e.g. C-c):"
     [m_ctrlc]="send Ctrl-C to all" [m_bcastkey]="broadcast a key (custom…)"
     [m_keys]="quick keys →" [key_sent]="sent key to %d hosts: %s"
     [bcast_sent]="broadcast + sent → %d hosts"
@@ -496,6 +500,7 @@ action_open() {
   _ts="$(date +%s)"
   for i in "${!IPS[@]}"; do _acts+="$((base + i))=$_ts "; done
   tmux set-option -t "$SESSION" @gtmux_acts "${_acts% }"
+  [[ "$GTMUX_LOG" == on ]] && _run_meta_write "$d" "" "" "" ""
 
   bind_keys
   tmux select-window -t "${SESSION}:${base}"
@@ -868,17 +873,167 @@ _cb_logon() {
   tmux pipe-pane -t "$1" "'$SELF' _logfilter '$_LOGD/${2}.log' '${fmt:-raw}'"
 }
 _cb_logoff() { tmux pipe-pane -t "$1"; }
-action_log_start() {
-  _LOGD="$(log_dir)" # intended log dir, set at open — created lazily
-  if [[ -z "$_LOGD" ]]; then
-    _LOGD="$LOGROOT/$(date +%Y%m%d_%H%M%S)"
-  elif [[ "$(tmux show-option -t "$SESSION" -qv @gtmux_logging 2>/dev/null)" != 1 && -e "$_LOGD" ]]; then
-    # re-enable after a stop: the old dir was already used — start a FRESH
-    # timestamped dir under the same root instead of appending to the old one
-    _LOGD="$(dirname "$_LOGD")/$(date +%Y%m%d_%H%M%S)"
+# ---- run naming: test / config / temperature / note -------------------------
+# A log run's folder is <ts>[_test][_config][_temp], e.g.
+#   20261208_103000_burnin_cfgA_N40C
+# and the folder gets a run.txt carrying all fields (+ note, hosts, start/stop).
+
+# Make a value safe for a folder name: whitespace → '-', drop path/shell/quote
+# characters. ',' and '#' go too: values are re-fed to command-prompt -I, which
+# splits on commas.
+_run_clean() {
+  local s="$*"
+  s="$(printf '%s' "$s" | tr '\t\r\n' '   ' | tr -d '/\\:*?"<>|`$,;#~'"'")"
+  s="${s#"${s%%[! ]*}"}" # trim leading
+  s="${s%"${s##*[! ]}"}" # trim trailing
+  while [[ "$s" == *"  "* ]]; do s="${s//  / }"; done
+  printf '%s' "${s// /-}"
+}
+
+# Temperature → folder token: 85 / 85C / 85°C → 85C ; -40 / N40 → N40C (a
+# leading '-' becomes 'N' so names never look like flags or ranges). Anything
+# non-numeric (e.g. RT) is kept as typed (cleaned), without a C.
+_run_temp() {
+  local s="$*"
+  s="$(_run_clean "${s//[[:space:]]/}")" # '-40 C' → -40C
+  s="${s%[cC]}"
+  s="${s%°}"
+  [[ -n "$s" ]] || return 0
+  if [[ "$s" =~ ^([-+]|[Nn])?[0-9]+(\.[0-9]+)?$ ]]; then
+    s="${s#+}"
+    case "$s" in -* | [Nn]*) s="N${s:1}" ;; esac
+    s+=C
   fi
-  set_log_dir "$_LOGD"
-  mkdir -p "$_LOGD"
+  printf '%s' "$s"
+}
+
+# $1 = root, $2.. = name parts (empty ones skipped). Never reuses an existing
+# folder: a same-second clash gets a -2, -3 … suffix.
+_run_dir() {
+  local root="$1" name p d n=2
+  shift
+  name="$(date +%Y%m%d_%H%M%S)"
+  for p in "$@"; do [[ -n "$p" ]] && name+="_$p"; done
+  d="$root/$name"
+  while [[ -e "$d" ]]; do d="$root/$name-$((n++))"; done
+  printf '%s' "$d"
+}
+
+_RUN_HOSTS=""
+_cb_runhost() { _RUN_HOSTS+="  $3  $2"$'\n'; } # window index, host label
+
+# Write <dir>/run.txt. $1 dir, $2 test, $3 config, $4 temp token, $5 note.
+_run_meta_write() {
+  local d="$1" fmt note="${5:-}"
+  note="$(printf '%s' "$note" | tr '\r\n' '  ')"
+  fmt="$(tmux show-option -t "$SESSION" -qv @gtmux_logformat 2>/dev/null)"
+  _RUN_HOSTS=""
+  foreach_dev _cb_runhost
+  {
+    printf 'test:    %s\n' "${2:-}"
+    printf 'config:  %s\n' "${3:-}"
+    printf 'temp:    %s\n' "${4:-}"
+    printf 'note:    %s\n' "$note"
+    printf 'hosts:   %d\n' "$DEV_N"
+    printf 'start:   %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    printf 'format:  %s\n' "${fmt:-raw}"
+    printf 'gtmux:   %s\n' "$GTMUX_VERSION"
+    printf '\n[hosts]\n%s' "$_RUN_HOSTS"
+  } >"$d/run.txt" 2>/dev/null || true
+}
+
+# Stamp 'stop:' (right under 'start:') into the current run's run.txt.
+_run_meta_stop() {
+  local f
+  f="$(log_dir)/run.txt"
+  [[ -f "$f" ]] || return 0
+  grep -q '^stop:' "$f" && return 0
+  awk -v s="$(date '+%Y-%m-%d %H:%M:%S')" '{print} /^start:/{print "stop:    " s}' \
+    "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+
+_opt() { tmux show-option -t "$SESSION" -qv "$1" 2>/dev/null; }
+
+# Remember the last answers so the next prompt is pre-filled (a temperature
+# sweep is then just Enter, Enter, <new temp>, Enter).
+_run_remember() {
+  tmux set-option -t "$SESSION" @gtmux_last_test "$1"
+  tmux set-option -t "$SESSION" @gtmux_last_config "$2"
+  tmux set-option -t "$SESSION" @gtmux_last_temp "$3"
+}
+
+# Show the run prompts. $1 = start | path, $2 = client to prompt on.
+# Answers go into @gtmux_in* options (one tmux parse, %N% = escaped form) and
+# are read back by _log_start_in / _logpath_in — no shell quoting of input.
+action_log_prompt() {
+  local mode="$1" cl="${2:-}" tgt=() pre prompts tpl fn i n=4
+  [[ -n "$cl" ]] && tgt=(-t "$cl")
+  if [[ "$mode" == start && "$(_opt @gtmux_logging)" == 1 ]]; then
+    action_log_start # already logging: keep the current run (re-pipe only)
+    return
+  fi
+  pre="$(_opt @gtmux_last_test),$(_opt @gtmux_last_config),$(_opt @gtmux_last_temp),"
+  prompts="$(t p_ltest),$(t p_lconfig),$(t p_ltemp),$(t p_lnote)"
+  if [[ "$mode" == path ]]; then
+    local cur
+    cur="$(log_dir)"
+    cur="$(_run_clean_path "${cur%/*}")"
+    pre="$cur,$pre"
+    prompts="$(t p_logpath),$prompts"
+    n=5
+  fi
+  tpl=""
+  for ((i = 1; i <= n; i++)); do tpl+="set -t $SESSION @gtmux_in$i \"%$i%\" ; "; done
+  fn=_log_start_in
+  [[ "$mode" == path ]] && fn=_logpath_in
+  tpl+="run-shell -b \"'$SELF' $fn\""
+  # -b: return now (tmux ≥3.3 otherwise blocks the caller until answered);
+  # older tmux has no -b but doesn't block either → plain retry.
+  tmux command-prompt -b "${tgt[@]}" -I "$pre" -p "$prompts" "$tpl" 2>/dev/null ||
+    tmux command-prompt "${tgt[@]}" -I "$pre" -p "$prompts" "$tpl"
+}
+# a path for -I: commas would split it into the next prompt
+_run_clean_path() { printf '%s' "${1//,/}"; }
+
+# read + clear the prompt answers @gtmux_in1..N into _IN[1..N]
+_read_in() {
+  local i
+  _IN=()
+  for ((i = 1; i <= $1; i++)); do
+    _IN[i]="$(_opt "@gtmux_in$i")"
+    tmux set-option -t "$SESSION" -u "@gtmux_in$i" 2>/dev/null || true
+  done
+}
+action_log_start_in() {
+  _read_in 4
+  action_log_start "${_IN[1]}" "${_IN[2]}" "${_IN[3]}" "${_IN[4]}"
+}
+action_logpath_in() {
+  _read_in 5
+  action_logpath "${_IN[1]}" "${_IN[2]}" "${_IN[3]}" "${_IN[4]}" "${_IN[5]}"
+}
+
+# $1 test  $2 config  $3 temperature (as typed)  $4 note — all optional.
+# Already logging → keep the current run. Otherwise a NEW run folder (never
+# appends to an old one) under the same root as the last/intended dir.
+action_log_start() {
+  local test cfg temp root
+  _LOGD="$(log_dir)" # intended log dir, set at open — root is its parent
+  if [[ "$(_opt @gtmux_logging)" != 1 || -z "$_LOGD" ]]; then
+    test="$(_run_clean "${1:-}")"
+    cfg="$(_run_clean "${2:-}")"
+    temp="$(_run_temp "${3:-}")"
+    root="$LOGROOT"
+    [[ -n "$_LOGD" ]] && root="${_LOGD%/*}"
+    _LOGD="$(_run_dir "$root" "$test" "$cfg" "$temp")"
+    mkdir -p "$_LOGD" || {
+      tmux display-message "$(tf mkdir_fail "$_LOGD")"
+      return
+    }
+    set_log_dir "$_LOGD"
+    _run_meta_write "$_LOGD" "$test" "$cfg" "$temp" "${4:-}"
+    _run_remember "$test" "$cfg" "$(_run_clean "${3:-}")"
+  fi
   foreach_dev _cb_logon
   tmux set-option -t "$SESSION" @gtmux_logging 1 # status-bar indicator on
   # refresh status style/length/left so '● LOG <path>' shows now — re-asserted
@@ -889,6 +1044,7 @@ action_log_start() {
   tmux display-message "$(tf log_started "$DEV_N" "$_LOGD")"
 }
 action_log_stop() {
+  [[ "$(_opt @gtmux_logging)" == 1 ]] && _run_meta_stop
   foreach_dev _cb_logoff
   tmux set-option -t "$SESSION" @gtmux_logging 0 # status-bar indicator off
   tmux set -t "$SESSION" status-left "$(_status_left)" # refresh (hides the LOG part)
@@ -1064,17 +1220,25 @@ action_toggle_side_all() {
 
 # ---- change log path --------------------------------------------------------
 
+# $1 path (root)  $2 test  $3 config  $4 temperature  $5 note
 action_logpath() {
-  local base="$*" d
+  local base="${1:-}" d test cfg temp
   [[ -n "$base" ]] || return 0
   base="${base/#\~/$HOME}"
-  d="$base/$(date +%Y%m%d_%H%M%S)"
+  base="${base%/}"
+  test="$(_run_clean "${2:-}")"
+  cfg="$(_run_clean "${3:-}")"
+  temp="$(_run_temp "${4:-}")"
+  d="$(_run_dir "$base" "$test" "$cfg" "$temp")"
   mkdir -p "$d" || {
     tmux display-message "$(tf mkdir_fail "$d")"
     return
   }
+  [[ "$(_opt @gtmux_logging)" == 1 ]] && _run_meta_stop # close the old run
   set_log_dir "$d"
   _LOGD="$d"
+  _run_meta_write "$d" "$test" "$cfg" "$temp" "${5:-}"
+  _run_remember "$test" "$cfg" "$(_run_clean "${4:-}")"
   foreach_dev _cb_logon
   tmux set-option -t "$SESSION" @gtmux_logging 1 # changing path (re)starts logging
   tmux display-message "$(tf logpath_changed "$d" "$DEV_N")"
@@ -1255,9 +1419,9 @@ bind_keys() {
     "$(t m_monitor)" m "command-prompt -p '$(t p_monitor)' \"run-shell -b '$SELF _monitor \\\"%%\\\"'\"" \
     "$(t m_monitor_close)" M "run-shell '$SELF _monitor_close \"#{window_id}\" \"#{window_name}\"'" \
     "" \
-    "$(t m_log_start)" l "run-shell -b '$SELF _log_start'" \
+    "$(t m_log_start)" l "run-shell -b '$SELF _log_prompt start #{client_name}'" \
     "$(t m_log_stop)" s "run-shell -b '$SELF _log_stop'" \
-    "$(t m_logpath)" L "command-prompt -p '$(t p_logpath)' \"run-shell -b '$SELF _logpath \\\"%%\\\"'\"" \
+    "$(t m_logpath)" L "run-shell -b '$SELF _log_prompt path #{client_name}'" \
     "$(t m_logfmt)" f "run-shell -b '$SELF _logformat'" \
     "$(t m_clean)" C "run-shell -b '$SELF _clean'" \
     "$(t m_lang)" i "run-shell -b '$SELF _setlang toggle \"#{session_name}\"'" \
@@ -1339,7 +1503,8 @@ bind_mode() {
     "command-prompt -p '$(t p_monitor)' \"run-shell -b '$SELF _monitor \\\"%%\\\"'\" ; $stay"
   tmux bind-key -T $tbl M \
     "run-shell '$SELF _monitor_close \"#{window_id}\" \"#{window_name}\"' ; $stay"
-  tmux bind-key -T $tbl l "run-shell -b '$SELF _log_start' ; $stay"
+  tmux bind-key -T $tbl l "run-shell -b '$SELF _log_prompt start #{client_name}' ; $stay"
+  tmux bind-key -T $tbl L "run-shell -b '$SELF _log_prompt path #{client_name}' ; $stay"
   tmux bind-key -T $tbl s "run-shell -b '$SELF _log_stop' ; $stay"
   tmux bind-key -T $tbl k "run-shell -b '$SELF _bcastkey C-c' ; $stay" # quick Ctrl-C
   # Catch-all: any other key is swallowed (NOT leaked to the shell) and stays in
@@ -1373,7 +1538,16 @@ _bcastkey)
   action_bcastkey "$@"
   ;;
 _ssh_all) action_ssh_all ;;
-_log_start) action_log_start ;;
+_log_start)
+  shift
+  action_log_start "$@"
+  ;;
+_log_prompt)
+  shift
+  action_log_prompt "$@"
+  ;;
+_log_start_in) action_log_start_in ;;
+_logpath_in) action_logpath_in ;;
 _logformat) action_logformat ;;
 _logfilter)
   shift
