@@ -37,7 +37,7 @@
 #      GTMUX_IDLE_WARN=600   (sidebar idle column turns yellow after N seconds)
 set -u
 
-GTMUX_VERSION="1.3.0"
+GTMUX_VERSION="1.4.0"
 SESSION="${GTMUX_SESSION:-gtmux}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")" # absolute + rename-proof
@@ -78,8 +78,10 @@ load_lang() {
     [m_logpath]="改 log 路徑" [m_clean]="清 log 雜訊"
     [m_logfmt]="log 格式切換(純文字/原始/兩者)" [logfmt_set]="log 格式:%s"
     [m_prev]="上一台" [m_next]="下一台"
+    [m_sbw_inc]="側欄加寬" [m_sbw_dec]="側欄變窄" [m_sbw_reset]="側欄寬度:自動"
+    [sbw_set]="側欄寬度:%s" [sbw_auto]="自動"
     [m_lang]="i18n(中/英)" [lang_set]="語言:%s"
-    [mode_on]="-- GTMUX 模式 --  1-9跳台 b廣播 r送Enter m監視 e收欄 l/s記錄 c連線 / Esc離開"
+    [mode_on]="-- GTMUX 模式 --  1-9跳台 b廣播 r送Enter m監視 e收欄 </>側欄寬 l/s記錄 c連線 / Esc離開"
     [m_mode]="進入 GTMUX 模式(免 prefix 連打)"
     [mode_hint]="GTMUX 模式中(只收命令鍵)— 要打字請按 Esc 離開"
     [sb_mode]="●MODE"
@@ -129,8 +131,10 @@ else
     [m_logpath]="change log path" [m_clean]="clean log ANSI"
     [m_logfmt]="cycle log format (plain/raw/both)" [logfmt_set]="log format: %s"
     [m_prev]="previous host" [m_next]="next host"
+    [m_sbw_inc]="sidebar wider" [m_sbw_dec]="sidebar narrower" [m_sbw_reset]="sidebar width: auto"
+    [sbw_set]="sidebar width: %s" [sbw_auto]="auto"
     [m_lang]="i18n (zh / en)" [lang_set]="language: %s"
-    [mode_on]="-- GTMUX MODE --  1-9 jump  b cast  r send-Enter  m monitor  e collapse  l/s log  c ssh / Esc exit"
+    [mode_on]="-- GTMUX MODE --  1-9 jump  b cast  r send-Enter  m monitor  e collapse  </> sidebar  l/s log  c ssh / Esc exit"
     [m_mode]="enter GTMUX mode (no prefix per key)"
     [mode_hint]="GTMUX mode (command keys only) — press Esc to type"
     [sb_mode]="●MODE"
@@ -206,6 +210,17 @@ read_ips() {
   }
 }
 
+# length of the longest host label in host-list file $1 (0 if unreadable)
+_label_max() {
+  local m=0 l
+  [[ -r "${1:-}" ]] || {
+    echo 0
+    return
+  }
+  while IFS= read -r l; do ((${#l} > m)) && m=${#l}; done <"$1"
+  echo "$m"
+}
+
 has_session() { tmux has-session -t "$SESSION" 2>/dev/null; }
 log_dir() { tmux show-option -t "$SESSION" -qv @gtmux_logdir 2>/dev/null; }
 set_log_dir() { tmux set-option -t "$SESSION" @gtmux_logdir "$1"; }
@@ -234,9 +249,20 @@ _status_right() {
 # Sidebar width in cells for a window of width $1 (handles % or fixed, clamped
 # so it never vanishes and always leaves room for the host pane). Absolute cells
 # work on every tmux version, unlike split-window -l <pct>% (needs ≥3.1).
+# $2 = longest host label: in % mode the sidebar widens to fit it (number, ▸,
+# label and idle column = label + 15 cells) — on a small laptop screen 20% cut
+# "192.168.1.101" down to "192.168.1" — but never past 40% of the window.
+# A fixed width (GTMUX_SIDEBAR_W=30) is taken as-is.
 _sidebar_cols() {
-  local w="$1" c
-  if [[ "$SIDEBAR_W" == *% ]]; then c=$((w * ${SIDEBAR_W%\%} / 100)); else c="$SIDEBAR_W"; fi
+  local w="$1" lab="${2:-0}" c need
+  if [[ "$SIDEBAR_W" == *% ]]; then
+    c=$((w * ${SIDEBAR_W%\%} / 100))
+    need=$((lab + 15))
+    ((need > w * 40 / 100)) && need=$((w * 40 / 100))
+    ((c < need)) && c=$need
+  else
+    c="$SIDEBAR_W"
+  fi
   ((c < 8)) && c=8
   ((c > w - 12)) && c=$((w - 12))
   ((c < 1)) && c=1
@@ -456,7 +482,7 @@ action_open() {
   [[ "$lines" =~ ^[0-9]+$ ]] && ((lines >= 10)) || lines="$(stty size </dev/tty 2>/dev/null | awk '{print $1}')"
   [[ "$lines" =~ ^[0-9]+$ ]] && ((lines >= 10)) || lines=50
   local _SBW
-  _SBW="$(_sidebar_cols "$cols")"
+  _SBW="$(_sidebar_cols "$cols" "$(_label_max "$IPS_FILE")")"
 
   tmux new-session -d -s "$SESSION" -x "$cols" -y "$lines"
   set_log_dir "$d"
@@ -465,6 +491,11 @@ action_open() {
   tmux set-option -t "$SESSION" @gtmux_mode 0
   tmux set-option -t "$SESSION" @gtmux_devices "$wd/.devices" # host list (independent of log dir)
   tmux set-environment -t "$SESSION" GTMUX_LANG "$GTMUX_LANG" # children inherit language
+  # sidebar width lives on the session: relayout runs from tmux hooks, which
+  # don't see this shell's GTMUX_SIDEBAR_W (it used to snap back to 20%).
+  # _w0 = what '=' (reset) goes back to.
+  tmux set-option -t "$SESSION" @gtmux_sidebar_w "$SIDEBAR_W"
+  tmux set-option -t "$SESSION" @gtmux_sidebar_w0 "$SIDEBAR_W"
   # Normalize all windows to the client size whenever we enter the session
   # (attach OR switch-client from an outer tmux) and on real resize. _relayout
   # pins every window to the client size and sets window-size manual, so nothing
@@ -645,15 +676,19 @@ action_sidebar() {
     # (LOG and MODE state live in the bottom status bar, not in the sidebar.)
     printf ' ────────────────\033[K\n'
     # width of this sidebar pane → truncate labels so each host is one line
-    local sw avail i num lbl
+    local sw avail i num lbl pad
     sw="$(tmux display -p -t "${TMUX_PANE:-}" '#{pane_width}' 2>/dev/null)"
     [[ "$sw" =~ ^[0-9]+$ ]] || sw=20
     # Idle column (hidden on narrow sidebars) — values come from ACTS/NOW,
     # maintained by _track_activity in the refresh loop (true last-output
     # times, corrected for our own repaints).
-    local idlecol=0 ts
+    local idlecol=0 ts maxl=0 l
+    for l in "${IPS[@]}"; do ((${#l} > maxl)) && maxl=${#l}; done
     ((sw >= 18)) && idlecol=1
     avail=$((sw - 9 - (idlecol ? 6 : 0)))
+    # the host name matters more than its idle time: if a label doesn't fit,
+    # give the idle column's room to the labels
+    ((idlecol && maxl > avail)) && idlecol=0 && avail=$((avail + 6))
     ((avail < 0)) && avail=0
     # Viewport: if there are more hosts than fit the pane, show a window around
     # the CURRENT host so its ▸ is always visible, with ↑/↓ counts for the rest.
@@ -676,16 +711,24 @@ action_sidebar() {
     for ((i = start; i < end; i++)); do
       num=$((base + i)) # = tmux window number = the Prefix+N to press
       lbl="${IPS[$i]}"
-      ((${#lbl} > avail)) && lbl="${lbl:0:avail}"
+      # too long anyway: keep the END ("…1.101") — hosts usually share the
+      # front (192.168.1.) and differ at the end
+      # (pad by hand: printf %-*s counts BYTES, and "…" is 3 bytes / 1 cell)
+      pad=""
+      if ((${#lbl} > avail)); then
+        if ((avail >= 2)); then lbl="…${lbl: -$((avail - 1))}"; else lbl="${lbl:0:avail}"; fi
+      else
+        printf -v pad '%*s' $((avail - ${#lbl})) ''
+      fi
       IDLE=""
       if ((idlecol)); then
         ts="${ACTS[$num]:-}"
         [[ "$ts" =~ ^[0-9]+$ ]] && _idle_of "$((NOW > ts ? NOW - ts : 0))"
       fi
       if ((i == cur)); then
-        printf ' \033[7m %02d ▸ %-*s \033[0m%s\033[K\n' "$num" "$avail" "$lbl" "$IDLE"
+        printf ' \033[7m %02d ▸ %s%s \033[0m%s\033[K\n' "$num" "$lbl" "$pad" "$IDLE"
       else
-        printf ' \033[36m%02d\033[0m   \033[2m%-*s\033[0m%s\033[K\n' "$num" "$avail" "$lbl" "$IDLE"
+        printf ' \033[36m%02d\033[0m   \033[2m%s%s\033[0m%s\033[K\n' "$num" "$lbl" "$pad" "$IDLE"
       fi
     done
     ((end < total)) && printf ' \033[2m   ↓ %d\033[0m\033[K\n' "$((total - end))"
@@ -1293,13 +1336,54 @@ action_sidebar_poke() {
 # so nothing auto-resizes (hence nothing drifts) afterwards. Runs when entering
 # the session (attach / switch-client) and on real terminal resize. Verified to
 # give a stable, correct sidebar even when the build width was wrong.
+# Load the session's sidebar width (set at open / by < > =) into SIDEBAR_W.
+_load_sidebar_w() {
+  local v
+  v="$(tmux show-option -t "$SESSION" -qv @gtmux_sidebar_w 2>/dev/null)"
+  [[ "$v" =~ ^[0-9]+%?$ ]] && SIDEBAR_W="$v"
+  return 0
+}
+
+# Live sidebar width for ALL host windows: inc / dec (±2 cells, becomes a fixed
+# width) or reset (back to the open-time setting, normally auto %). Stored on
+# the session so attach / resize keep it; applied through relayout (which also
+# holds the idle tracker so the resize doesn't read as host output).
+action_sidebar_w() {
+  local cw cur new
+  _load_sidebar_w
+  cw="$(tmux display -p -t "$SESSION" '#{client_width}' 2>/dev/null)"
+  [[ "$cw" =~ ^[0-9]+$ ]] && ((cw >= 20)) || return 0
+  case "${1:-}" in
+  reset)
+    new="$(tmux show-option -t "$SESSION" -qv @gtmux_sidebar_w0 2>/dev/null)"
+    [[ "$new" =~ ^[0-9]+%?$ ]] || new=20%
+    ;;
+  inc | dec)
+    cur="$(_sidebar_cols "$cw" "$(_label_max "$(tmux show-option -t "$SESSION" -qv @gtmux_devices 2>/dev/null)")")"
+    if [[ "$1" == inc ]]; then new=$((cur + 2)); else new=$((cur - 2)); fi
+    ((new < 8)) && new=8
+    ((new > cw - 12)) && new=$((cw - 12))
+    ;;
+  *) return 0 ;;
+  esac
+  tmux set-option -t "$SESSION" @gtmux_sidebar_w "$new"
+  SIDEBAR_W="$new"
+  action_relayout
+  if [[ "$new" == *% ]]; then
+    tmux display-message "$(tf sbw_set "$(t sbw_auto) ($new)")"
+  else
+    tmux display-message "$(tf sbw_set "$new")"
+  fi
+}
+
 action_relayout() {
   local cw ch sb win side dev z
+  _load_sidebar_w
   cw="$(tmux display -p -t "$SESSION" '#{client_width}' 2>/dev/null)"
   ch="$(tmux display -p -t "$SESSION" '#{client_height}' 2>/dev/null)"
   [[ "$cw" =~ ^[0-9]+$ ]] && ((cw >= 20)) || return 0
   [[ "$ch" =~ ^[0-9]+$ ]] && ((ch >= 4)) || ch=24
-  sb="$(_sidebar_cols "$cw")"
+  sb="$(_sidebar_cols "$cw" "$(_label_max "$(tmux show-option -t "$SESSION" -qv @gtmux_devices 2>/dev/null)")")"
   # HOLD the idle tracker while we resize: with many windows this loop takes
   # seconds, each resize WINCHes the pane's shell into a prompt redraw, and a
   # sidebar tick landing mid-loop would eat those stamps as host activity
@@ -1416,6 +1500,9 @@ bind_keys() {
     "$(t m_ssh)" c "run-shell -b '$SELF _ssh_all'" \
     "$(t m_collapse_one)" e "run-shell '$SELF _toggle_side \"#{window_id}\"'" \
     "$(t m_collapse_all)" E "run-shell -b '$SELF _toggle_side_all'" \
+    "$(t m_sbw_inc)" ">" "run-shell '$SELF _sidebar_w inc'" \
+    "$(t m_sbw_dec)" "<" "run-shell '$SELF _sidebar_w dec'" \
+    "$(t m_sbw_reset)" "=" "run-shell '$SELF _sidebar_w reset'" \
     "$(t m_monitor)" m "command-prompt -p '$(t p_monitor)' \"run-shell -b '$SELF _monitor \\\"%%\\\"'\"" \
     "$(t m_monitor_close)" M "run-shell '$SELF _monitor_close \"#{window_id}\" \"#{window_name}\"'" \
     "" \
@@ -1499,6 +1586,10 @@ bind_mode() {
   # collapse / monitor / log
   tmux bind-key -T $tbl e "run-shell '$SELF _toggle_side \"#{window_id}\"' ; $stay"
   tmux bind-key -T $tbl E "run-shell -b '$SELF _toggle_side_all' ; $stay"
+  # sidebar width, all hosts at once: < narrower, > wider, = back to auto
+  tmux bind-key -T $tbl "<" "run-shell '$SELF _sidebar_w dec' ; $stay"
+  tmux bind-key -T $tbl ">" "run-shell '$SELF _sidebar_w inc' ; $stay"
+  tmux bind-key -T $tbl "=" "run-shell '$SELF _sidebar_w reset' ; $stay"
   tmux bind-key -T $tbl m \
     "command-prompt -p '$(t p_monitor)' \"run-shell -b '$SELF _monitor \\\"%%\\\"'\" ; $stay"
   tmux bind-key -T $tbl M \
@@ -1562,6 +1653,10 @@ _toggle_side)
 _toggle_side_all) action_toggle_side_all ;;
 _kill) action_kill ;;
 _relayout) action_relayout ;;
+_sidebar_w)
+  shift
+  action_sidebar_w "$@"
+  ;;
 _sidebar_poke) action_sidebar_poke ;;
 _monitor)
   shift

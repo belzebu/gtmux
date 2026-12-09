@@ -1,6 +1,6 @@
 # gtmux
 
-**v1.3.0** — `./gtmux.sh version`
+**v1.4.0** — `./gtmux.sh version`
 
 A keyboard-light **tmux multi-host manager**. One window per host with a
 persistent left sidebar, one-key menu, broadcast, per-host logging, and a
@@ -79,13 +79,15 @@ menu (`c` = ssh all) or type into a host yourself.
 | `Prefix k` | quick key palette — pick a key (C-c, Esc, arrows, F-keys…) |
 | `Prefix m` / `Prefix M` | open monitor (pick hosts) / close monitor |
 | `Prefix e` / `Prefix E` | collapse sidebar (this host / all) |
+| menu `<` / `>` / `=` | sidebar narrower / wider / back to auto (all hosts; also in GTMUX mode) |
 | `Prefix d` | detach (session keeps running; `gtmux attach` to return) |
 | `Prefix g` | **GTMUX mode** — sticky, keys work *without* prefix until `Esc`/`q` |
 
 ### GTMUX mode (less prefix-typing)
 
 Like Vim's normal mode: press `Prefix g` once, then drive everything **without
-the prefix** — `1`-`9` jump, `b` broadcast, `m` monitor, `e` collapse, `l`/`s`
+the prefix** — `1`-`9` jump, `b` broadcast, `m` monitor, `e` collapse, `<`/`>`/`=`
+sidebar width, `l`/`s`
 log start/stop, `L` log path, `c` ssh-all, `C-c` Ctrl-C, `↑`/`↓` or `p`/`n` switch. The status bar shows
 a `●MODE` badge. Press `Esc` or `q` to return to normal typing. Great for doing
 several fleet actions in a row.
@@ -169,7 +171,7 @@ never touches real text. While logging is on, the bottom status bar shows
 | `GTMUX_KEY` | `Space` | key that opens the menu |
 | `IPS_FILE` | `./ip.txt` | host list |
 | `LOGROOT` | `.` | log root (each run gets a `<timestamp>[_test][_config][_temp]` subdir) |
-| `GTMUX_SIDEBAR_W` | `20%` | sidebar width (`%` or fixed cols) |
+| `GTMUX_SIDEBAR_W` | `20%` | sidebar width (`%` or fixed cols). With `%`, it widens to fit the longest host label (up to 40% of the screen); if a label still doesn't fit, the idle column gives up its room, then the label is cut from the front (`…1.101`). Change it live with `<` / `>` (±2 cells, all hosts) and `=` (back to this setting); the width is kept on the session across attach/resize |
 | `GTMUX_LANG` | `zh` | UI language: `zh`, `en`, or `auto` (detect from `$LANG`) |
 | `GTMUX_LOG` | `off` | auto-start per-host logging at `open` (`off`/`on`); `-l <path>` also starts it |
 | `GTMUX_LOG_FORMAT` | `raw` | saved log format: `raw` (original), `plain` (ANSI stripped), or `both` (writes `<host>.log` + `<host>.raw.log`) |
